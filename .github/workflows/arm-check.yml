@@ -43,15 +43,22 @@ jobs:
             grep "Build complete" "build-$v.log"
           done
       - name: Eight rounds
+        env:
+          MAC: ${{ matrix.mac }}
         run: |
           set +e +o pipefail
           mkdir -p logs
           for i in 1 2 3 4 5 6 7 8; do
-            if [ $((i % 2)) = 1 ]; then order="main change"; else order="change main"; fi
+            # The first round meets a Mac that has just started: Mac 1 begins with main, Mac 2 with the change.
+            if [ $(((i + MAC) % 2)) = 0 ]; then order="main change"; else order="change main"; fi
             for v in $order; do
               log="logs/$v-$i.log"
+              # A run takes about 12 s. After 28 s, write down once what the tests are waiting for.
+              (sleep 28; pid=$(pgrep -f swiftpm-testing-helper | head -1); [ -n "$pid" ] && sample "$pid" 1 -file "logs/$v-$i.sample" > /dev/null 2>&1) &
+              watch=$!
               "$v/app/scripts/test.sh" --skip-build > "$log" 2>&1
               echo "round $i, $v: exit $?; $(grep 'Test run with' "$log" | tail -1)"
+              kill "$watch" 2> /dev/null; wait "$watch" 2> /dev/null
               grep -q 'Test run with' "$log" || tail -15 "$log"
               grep -E '✘ Test .* failed after' "$log" | sed 's/^/      /'
             done
@@ -62,3 +69,9 @@ jobs:
           done
           echo "== every recorded issue"
           grep -H 'recorded an issue' logs/*.log | cut -c1-420
+          for s in logs/*.sample; do
+            [ -f "$s" ] || continue
+            echo "::group::$s"
+            sed -n '/^Call graph/,/^Total number/p' "$s" | cut -c1-200 | head -400
+            echo "::endgroup::"
+          done

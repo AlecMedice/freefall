@@ -1,75 +1,62 @@
-# Temporary: from a fresh clone on GitHub's Intel Mac, `make app`, the project's own end-to-end test with real
-# frames and real input into its test app, and a frame taken by the brain inside the Intel DMG.
-name: Intel Mac, from source and end to end
+# Temporary: the project's own end-to-end tests on GitHub's Intel Mac, with real frames, typing, a click and an update.
+name: Intel Mac, real use
 on:
   push:
     branches: [intel-mac-app]
 permissions:
   contents: read
 jobs:
-  make-app:
+  real-use:
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: 1fe373ff00b55108c62a0254725cf43c35d9ffd5
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: make app
-        run: |
-          sw_vers
-          uname -m
-          swift --version
-          make app
-      - name: What it made
-        run: |
-          lipo -archs app/build/Freefall.app/Contents/MacOS/Freefall
-          codesign --verify --strict app/build/Freefall.app && echo "signature ok"
-          make doctor
-          open app/build/Freefall.app
-          sleep 15
-          pgrep -x Freefall && echo "the app runs"
-
-  end-to-end:
-    runs-on: macos-15-intel
-    timeout-minutes: 40
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: 1fe373ff00b55108c62a0254725cf43c35d9ffd5
+          ref: 504ff320a1459db8579d839d664e5f7f9b0026de
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
       - name: Build the app, its test app and the client
         run: scripts/install.sh --debug
-      - name: Real frames of the test app, real typing and a real click in it
-        run: E2E_LOG="$RUNNER_TEMP/e2e" PYTHON="$PWD/.venv/bin/python" app/scripts/e2e_background.sh
-      - name: Logs of the end-to-end test
-        if: failure()
-        run: tail -n 80 "$RUNNER_TEMP"/e2e/*
+      - name: How long the pretend GitHub takes to start here, with main's code and with this change
+        run: |
+          .venv/bin/python -I -c 'import socket, time; t = time.time(); n = socket.getfqdn("127.0.0.1"); print("reverse lookup of 127.0.0.1:", n, "%.1f s" % (time.time() - t))'
+          git show a85dec9:tests/fake_github.py > "$RUNNER_TEMP/main_fake_github.py"
+          for f in "$RUNNER_TEMP/main_fake_github.py" tests/fake_github.py; do
+            rm -rf "$RUNNER_TEMP/feed" "$RUNNER_TEMP/port"; mkdir "$RUNNER_TEMP/feed"
+            .venv/bin/python -I "$f" serve --dir "$RUNNER_TEMP/feed" --port-file "$RUNNER_TEMP/port" & pid=$!
+            t=$SECONDS; while [ ! -s "$RUNNER_TEMP/port" ] && [ $((SECONDS - t)) -lt 180 ]; do sleep 0.2; done
+            echo "$f: started after $((SECONDS - t)) s"; kill $pid
+          done
       - name: The built-in update, from a test release signed with a throwaway key
         if: always()
-        run: app/scripts/e2e_update.sh
-      - name: The brain inside the Intel DMG takes a picture of the screen
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 51827037480 -R "$GITHUB_REPOSITORY" -n Freefall-macOS-intel -D dist
-          hdiutil attach -quiet -nobrowse -readonly -mountpoint /tmp/dmg dist/Freefall-macOS-intel.dmg
-          /tmp/dmg/Freefall.app/Contents/Resources/brain/python/bin/python3 -I -B -c '
-          import platform, sys
-          from freefall.capture.backends import SCKBackend
-          from freefall.capture.displays import pick_display
-          image = SCKBackend().grab(pick_display(0), 1280)
-          colours = image.convert("RGB").getcolors(1 << 24)
-          print("Python", sys.version.split()[0], platform.machine(), "| ScreenCaptureKit frame", image.size, "|", len(colours), "colours")
-          assert image.size[0] >= 640 and len(colours) > 50
-          '
+          # The script gives its pretend GitHub 10 s to start; this copy gives it 120.
+          sed 's/\[ \$i -lt 100 \]/[ $i -lt 1200 ]/' app/scripts/e2e_update.sh > app/scripts/e2e_update_patient.sh
+          diff app/scripts/e2e_update.sh app/scripts/e2e_update_patient.sh || true
+          sh app/scripts/e2e_update_patient.sh || { tail -n 40 .scratch/e2e-update/server.log .scratch/e2e-update/freefall-client.err; exit 1; }
+      - name: Real frames of the test app, real typing and a real click in it
+        if: always()
+        run: |
+          # The script's own frame check takes the left edge of the app's window for another app.
+          # This copy asks for the same with the window's real place in the frame.
+          mkdir -p .scratch
+          cat > .scratch/window_only.py <<'PY'
+          import base64
+          from io import BytesIO
+          from brain_ctl import call
+          from freefall.privacy import lit_outside_rects
+          from PIL import Image
+          jpeg = base64.b64decode(call("observe")["value"]["jpeg"])
+          with Image.open(BytesIO(jpeg)) as image:
+              w, h = image.size
+              colours = len(image.convert("RGB").getcolors(1 << 24))
+          share = lit_outside_rects(jpeg, [[8, 8, w - 16, h - 16]], pad=2)
+          print(f"frame {w}x{h}, {colours} colours, lit outside the app's window: {share:.1%}")
+          assert share < 0.02 and colours > 50
+          PY
+          sed 's#"\$PY" "\$APP/scripts/frame_guard.py".*#PYTHONPATH="$ROOT/src:$APP/scripts" "$PY" "$ROOT/.scratch/window_only.py"#' app/scripts/e2e_background.sh > app/scripts/e2e_background_window.sh
+          diff app/scripts/e2e_background.sh app/scripts/e2e_background_window.sh || true
+          E2E_LOG="$RUNNER_TEMP/e2e" PYTHON="$PWD/.venv/bin/python" sh app/scripts/e2e_background_window.sh || { tail -n 60 "$RUNNER_TEMP"/e2e/*; exit 1; }

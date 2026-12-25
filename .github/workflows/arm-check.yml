@@ -1,0 +1,55 @@
+# Temporary: the jobs `swift` and `install` of ci.yml on macOS 15 Macs with Apple silicon,
+# because GitHub has no macos-latest machine free. The version on main runs next to it, to compare.
+name: Apple silicon, macOS 15
+on:
+  push:
+    branches: [intel-mac-arm]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  swift:
+    name: swift (${{ matrix.version }})
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: this change
+            ref: 504ff320a1459db8579d839d664e5f7f9b0026de
+          - version: main
+            ref: a85dec96ac00fbbd59b36a1f308a3b57c9a1c16a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          uname -m
+          sw_vers
+          swift --version
+      - name: swift build and swift test
+        run: make ci-swift
+
+  install:
+    name: install (this change)
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: 504ff320a1459db8579d839d664e5f7f9b0026de
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: One-command install (brain and Freefall.app, debug build)
+        run: scripts/install.sh --debug
+      - name: Doctor runs
+        run: make doctor

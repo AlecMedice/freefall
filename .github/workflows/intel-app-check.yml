@@ -1,5 +1,6 @@
-# Temporary: `make app` from a fresh clone on GitHub's Intel Mac, and the app it makes.
-name: make app on an Intel Mac
+# Temporary: from a fresh clone on GitHub's Intel Mac, `make app`, the project's own end-to-end test with real
+# frames and real input into its test app, and a frame taken by the brain inside the Intel DMG.
+name: Intel Mac, from source and end to end
 on:
   push:
     branches: [intel-mac-app]
@@ -31,3 +32,41 @@ jobs:
           open app/build/Freefall.app
           sleep 15
           pgrep -x Freefall && echo "the app runs"
+
+  end-to-end:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: 1fe373ff00b55108c62a0254725cf43c35d9ffd5
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build the app, its test app and the client
+        run: scripts/install.sh --debug
+      - name: Real frames of the test app, real typing and a real click in it
+        run: E2E_LOG="$RUNNER_TEMP/e2e" PYTHON="$PWD/.venv/bin/python" app/scripts/e2e_background.sh
+      - name: Logs of the end-to-end test
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP"/e2e/*
+      - name: The brain inside the Intel DMG takes a picture of the screen
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51827037480 -R "$GITHUB_REPOSITORY" -n Freefall-macOS-intel -D dist
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint /tmp/dmg dist/Freefall-macOS-intel.dmg
+          /tmp/dmg/Freefall.app/Contents/Resources/brain/python/bin/python3 -I -B -c '
+          import platform, sys
+          from freefall.capture.backends import SCKBackend
+          from freefall.capture.displays import pick_display
+          image = SCKBackend().grab(pick_display(0), 1280)
+          colours = image.convert("RGB").getcolors(1 << 24)
+          print("Python", sys.version.split()[0], platform.machine(), "| ScreenCaptureKit frame", image.size, "|", len(colours), "colours")
+          assert image.size[0] >= 640 and len(colours) > 50
+          '

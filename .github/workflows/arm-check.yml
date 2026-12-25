@@ -1,6 +1,7 @@
-# Temporary: the jobs `swift` and `install` of ci.yml on macOS 15 Macs with Apple silicon,
-# because GitHub has no macos-latest machine free. The version on main runs next to it, to compare.
-name: Apple silicon, macOS 15
+# Temporary: the Swift tests of this change and of main, in turn on the same Mac with
+# Apple silicon. On GitHub's macOS 15 Macs some tests run into their time limits; this
+# shows whether they do so in both versions.
+name: Apple silicon, macOS 15, both versions
 on:
   push:
     branches: [intel-mac-arm]
@@ -8,48 +9,56 @@ on:
 permissions:
   contents: read
 
-env:
-  PYTHONDONTWRITEBYTECODE: "1"
-
 jobs:
-  swift:
-    name: swift (${{ matrix.version }})
+  compare:
+    name: Swift tests in turn (${{ matrix.mac }})
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - version: this change
-            ref: 504ff320a1459db8579d839d664e5f7f9b0026de
-          - version: main
-            ref: a85dec96ac00fbbd59b36a1f308a3b57c9a1c16a
+        mac: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ matrix.ref }}
+          ref: 504ff320a1459db8579d839d664e5f7f9b0026de
+          path: change
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: a85dec96ac00fbbd59b36a1f308a3b57c9a1c16a
+          path: main
           persist-credentials: false
       - name: Toolchain
         run: |
           uname -m
           sw_vers
           swift --version
-      - name: swift build and swift test
-        run: make ci-swift
-
-  install:
-    name: install (this change)
-    runs-on: macos-15
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: 504ff320a1459db8579d839d664e5f7f9b0026de
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: One-command install (brain and Freefall.app, debug build)
-        run: scripts/install.sh --debug
-      - name: Doctor runs
-        run: make doctor
+          sysctl -n hw.ncpu
+      - name: Build both
+        run: |
+          for v in main change; do
+            swift build --package-path "$v/app" > "build-$v.log" 2>&1 || { tail -40 "build-$v.log"; exit 1; }
+            swift build --package-path "$v/app" --build-tests >> "build-$v.log" 2>&1 || { tail -40 "build-$v.log"; exit 1; }
+            grep "Build complete" "build-$v.log"
+          done
+      - name: Eight rounds
+        run: |
+          set +e +o pipefail
+          mkdir -p logs
+          for i in 1 2 3 4 5 6 7 8; do
+            if [ $((i % 2)) = 1 ]; then order="main change"; else order="change main"; fi
+            for v in $order; do
+              log="logs/$v-$i.log"
+              "$v/app/scripts/test.sh" --skip-build > "$log" 2>&1
+              echo "round $i, $v: exit $?; $(grep 'Test run with' "$log" | tail -1)"
+              grep -q 'Test run with' "$log" || tail -15 "$log"
+              grep -E '✘ Test .* failed after' "$log" | sed 's/^/      /'
+            done
+          done
+          for v in main change; do
+            echo "== $v: rounds that failed, by test"
+            cat logs/"$v"-*.log | grep -oE '✘ Test .* failed after' | sed 's/ failed after$//' | sort | uniq -c
+          done
+          echo "== every recorded issue"
+          grep -H 'recorded an issue' logs/*.log | cut -c1-420

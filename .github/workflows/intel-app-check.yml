@@ -54,6 +54,9 @@ jobs:
       - name: Logs of the end-to-end test
         if: failure()
         run: tail -n 80 "$RUNNER_TEMP"/e2e/*
+      - name: The built-in update, from a test release signed with a throwaway key
+        if: always()
+        run: app/scripts/e2e_update.sh
       - name: The brain inside the Intel DMG takes a picture of the screen
         if: always()
         env:
